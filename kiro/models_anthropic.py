@@ -183,11 +183,15 @@ class AnthropicMessage(BaseModel):
     Message in Anthropic format.
 
     Attributes:
-        role: Message role (user or assistant)
+        role: Message role (user, assistant, or system).
+              Note: "system" is not part of the official Anthropic spec (system prompts
+              belong in the separate 'system' field), but some clients (e.g., VS Code
+              Claude extension) send system messages inline. The gateway extracts them
+              and merges into the system field before conversion.
         content: Message content (string or list of content blocks)
     """
 
-    role: Literal["user", "assistant"]
+    role: Literal["user", "assistant", "system"]
     content: Union[str, List[ContentBlock]]
 
     model_config = {"extra": "allow"}

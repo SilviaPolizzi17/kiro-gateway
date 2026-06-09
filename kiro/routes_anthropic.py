@@ -153,6 +153,42 @@ async def messages(
     # Note: prepare_new_request() and log_request_body() are now called by DebugLoggerMiddleware
     # This ensures debug logging works even for requests that fail Pydantic validation (422 errors)
     
+    # ==============================================================================
+    # Extract inline system messages from messages array
+    # ==============================================================================
+    # Some clients (e.g., VS Code Claude extension) send "system" role messages
+    # inside the messages array. In the Anthropic spec, system prompts belong in
+    # the separate 'system' field. We extract and merge them here.
+    system_messages_inline = [msg for msg in request_data.messages if msg.role == "system"]
+    if system_messages_inline:
+        # Extract text from inline system messages
+        extracted_system_parts = []
+        for msg in system_messages_inline:
+            if isinstance(msg.content, str):
+                extracted_system_parts.append(msg.content)
+            elif isinstance(msg.content, list):
+                for block in msg.content:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        extracted_system_parts.append(block.get("text", ""))
+                    elif hasattr(block, "type") and block.type == "text":
+                        extracted_system_parts.append(getattr(block, "text", ""))
+        
+        extracted_system_text = "\n\n".join(extracted_system_parts)
+        
+        # Merge with existing system field
+        if request_data.system is None:
+            request_data.system = extracted_system_text
+        elif isinstance(request_data.system, str):
+            request_data.system = f"{request_data.system}\n\n{extracted_system_text}"
+        elif isinstance(request_data.system, list):
+            from kiro.models_anthropic import SystemContentBlock
+            request_data.system.append(SystemContentBlock(type="text", text=extracted_system_text))
+        
+        # Remove system messages from messages array
+        request_data.messages = [msg for msg in request_data.messages if msg.role != "system"]
+        
+        logger.info(f"Extracted {len(system_messages_inline)} inline system message(s) into system field")
+    
     # Check for truncation recovery opportunities
     from kiro.truncation_state import get_tool_truncation, get_content_truncation
     from kiro.truncation_recovery import generate_truncation_tool_result, generate_truncation_user_message

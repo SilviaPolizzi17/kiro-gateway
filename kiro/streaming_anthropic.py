@@ -49,6 +49,7 @@ from kiro.streaming_core import (
 )
 from kiro.tokenizer import count_tokens, estimate_request_tokens
 from kiro.parsers import parse_bracket_tool_calls, deduplicate_tool_calls
+from kiro.converters_core import get_original_tool_name
 from kiro.config import FIRST_TOKEN_TIMEOUT, FIRST_TOKEN_MAX_RETRIES, FAKE_REASONING_HANDLING
 
 if TYPE_CHECKING:
@@ -347,6 +348,8 @@ async def stream_kiro_to_anthropic(
                 tool_name = tool.get("function", {}).get("name", "") or tool.get("name", "")
                 tool_input = tool.get("function", {}).get("arguments", {}) or tool.get("input", {})
                 
+                # Restore original tool name if it was truncated
+                tool_name = get_original_tool_name(tool_name)                
                 # ==============================================================================
                 # WebSearch Support - Path B: MCP Tool Emulation (Streaming Interception)
                 # ==============================================================================
@@ -551,6 +554,9 @@ async def stream_kiro_to_anthropic(
                 tool_id = tc.get("id") or f"toolu_{uuid.uuid4().hex[:24]}"
                 tool_name = tc.get("function", {}).get("name", "")
                 tool_input = tc.get("function", {}).get("arguments", {})
+                
+                # Restore original tool name if it was truncated
+                tool_name = get_original_tool_name(tool_name)
                 
                 if isinstance(tool_input, str):
                     try:
@@ -790,6 +796,8 @@ async def collect_anthropic_response(
         tool_name = tc.get("function", {}).get("name", "") or tc.get("name", "")
         tool_input = tc.get("function", {}).get("arguments", {}) or tc.get("input", {})
         
+        # Restore original tool name if it was truncated
+        tool_name = get_original_tool_name(tool_name)        
         if isinstance(tool_input, str):
             try:
                 tool_input = json.loads(tool_input)

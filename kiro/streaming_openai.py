@@ -38,6 +38,7 @@ from loguru import logger
 
 from kiro.parsers import parse_bracket_tool_calls, deduplicate_tool_calls
 from kiro.utils import generate_completion_id
+from kiro.converters_core import get_original_tool_name
 from kiro.config import (
     FIRST_TOKEN_TIMEOUT,
     FIRST_TOKEN_MAX_RETRIES,
@@ -335,6 +336,9 @@ async def stream_kiro_to_openai_internal(
                 # Use "or" for protection against explicit None in values
                 tool_name = func.get("name") or ""
                 tool_args = func.get("arguments") or "{}"
+                
+                # Restore original tool name if it was truncated
+                tool_name = get_original_tool_name(tool_name)
                 
                 logger.debug(f"Tool call [{idx}] '{tool_name}': id={tc.get('id')}, args_length={len(tool_args)}")
                 

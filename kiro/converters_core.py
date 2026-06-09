@@ -30,6 +30,7 @@ The core layer provides a unified interface that API-specific adapters use
 to convert their formats to Kiro API format.
 """
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -561,20 +562,14 @@ def validate_tool_names(tools: Optional[List[UnifiedTool]]) -> None:
     """
     Validates tool names against Kiro API 64-character limit.
     
-    Logs WARNING for each problematic tool and raises ValueError
-    with complete list of violations.
+    DEPRECATED: This function is kept for backward compatibility with tests.
+    The gateway now uses truncate_tool_names() which auto-truncates instead of rejecting.
     
     Args:
         tools: List of tools to validate
     
     Raises:
         ValueError: If any tool name exceeds 64 characters
-    
-    Example:
-        >>> validate_tool_names([UnifiedTool(name="short_name", description="test")])
-        # No error
-        >>> validate_tool_names([UnifiedTool(name="a" * 70, description="test")])
-        # Raises ValueError with detailed message
     """
     if not tools:
         return
@@ -585,7 +580,6 @@ def validate_tool_names(tools: Optional[List[UnifiedTool]]) -> None:
             problematic_tools.append((tool.name, len(tool.name)))
     
     if problematic_tools:
-        # Build detailed error message for client (no logging here - routes will log)
         tool_list = "\n".join([
             f"  - '{name}' ({length} characters)"
             for name, length in problematic_tools
@@ -597,6 +591,133 @@ def validate_tool_names(tools: Optional[List[UnifiedTool]]) -> None:
             f"Solution: Use shorter tool names (max 64 characters).\n"
             f"Example: 'get_user_data' instead of 'get_authenticated_user_profile_data_with_extended_information_about_it'"
         )
+
+
+# ==================================================================================================
+# Tool Name Truncation (PR #182 - MCP plugin support)
+# ==================================================================================================
+
+# Maximum tool name length allowed by Kiro API
+TOOL_NAME_MAX_LENGTH: int = 64
+
+# Prefix length to keep when truncating (leaves room for _ + 7-char hash)
+TOOL_NAME_PREFIX_LENGTH: int = 56
+
+# Per-request bidirectional mapping for tool name truncation/restoration
+# Key: truncated name → Value: original name
+_tool_name_mapping: Dict[str, str] = {}
+# Key: original name → Value: truncated name
+_tool_name_reverse_mapping: Dict[str, str] = {}
+
+
+def _generate_truncated_name(original_name: str) -> str:
+    """
+    Generate a deterministic truncated tool name that fits within 64 characters.
+    
+    Scheme: first 56 characters + '_' + 7-character MD5 hash suffix.
+    The hash ensures uniqueness even when multiple tools share the same prefix.
+    
+    Args:
+        original_name: Original tool name exceeding 64 characters
+    
+    Returns:
+        Truncated name of exactly 64 characters
+    
+    Examples:
+        >>> _generate_truncated_name("mcp__plugin_chrome-devtools-mcp_chrome-devtools__get_console_message")
+        'mcp__plugin_chrome-devtools-mcp_chrome-devtools__get_con_8d29446'
+    """
+    prefix = original_name[:TOOL_NAME_PREFIX_LENGTH]
+    hash_suffix = hashlib.md5(original_name.encode()).hexdigest()[:7]
+    return f"{prefix}_{hash_suffix}"
+
+
+def truncate_tool_names(tools: Optional[List[UnifiedTool]]) -> Optional[List[UnifiedTool]]:
+    """
+    Truncate tool names that exceed Kiro API's 64-character limit.
+    
+    Instead of rejecting requests with long tool names (like MCP plugins),
+    automatically truncates them using a deterministic scheme:
+    - Keep the first 56 characters (preserves readability)
+    - Append '_' + 7-character MD5 hash (ensures uniqueness)
+    
+    A bidirectional mapping is maintained so tool names in API responses
+    can be restored to their original values before being sent to the client.
+    
+    Args:
+        tools: List of tools to process
+    
+    Returns:
+        List of tools with truncated names (or original list if no truncation needed)
+    
+    Examples:
+        >>> tools = [UnifiedTool(name="mcp__plugin_chrome-devtools-mcp_chrome-devtools__get_console_message", description="test")]
+        >>> result = truncate_tool_names(tools)
+        >>> len(result[0].name) <= 64
+        True
+    """
+    global _tool_name_mapping, _tool_name_reverse_mapping
+    
+    if not tools:
+        return tools
+    
+    truncated = False
+    result_tools = []
+    
+    for tool in tools:
+        if len(tool.name) > TOOL_NAME_MAX_LENGTH:
+            truncated_name = _generate_truncated_name(tool.name)
+            
+            # Store bidirectional mapping
+            _tool_name_mapping[truncated_name] = tool.name
+            _tool_name_reverse_mapping[tool.name] = truncated_name
+            
+            logger.info(
+                f"Tool name truncated: '{tool.name}' ({len(tool.name)} chars) → "
+                f"'{truncated_name}' ({len(truncated_name)} chars)"
+            )
+            
+            # Create new tool with truncated name
+            result_tools.append(UnifiedTool(
+                name=truncated_name,
+                description=tool.description,
+                input_schema=tool.input_schema
+            ))
+            truncated = True
+        else:
+            result_tools.append(tool)
+    
+    if truncated:
+        logger.info(f"Tool name mapping active: {len(_tool_name_mapping)} tool(s) truncated")
+    
+    return result_tools
+
+
+def get_original_tool_name(truncated_name: str) -> str:
+    """
+    Restore the original tool name from a truncated name.
+    
+    Used in streaming responses to convert truncated names back to originals
+    before sending to the client.
+    
+    Args:
+        truncated_name: Potentially truncated tool name from Kiro API response
+    
+    Returns:
+        Original tool name if mapping exists, otherwise the input unchanged
+    """
+    return _tool_name_mapping.get(truncated_name, truncated_name)
+
+
+def clear_tool_name_mapping() -> None:
+    """
+    Clear the tool name mapping.
+    
+    Should be called at the start of each request to prevent stale mappings.
+    """
+    global _tool_name_mapping, _tool_name_reverse_mapping
+    _tool_name_mapping.clear()
+    _tool_name_reverse_mapping.clear()
 
 
 def convert_tools_to_kiro_format(tools: Optional[List[UnifiedTool]]) -> List[Dict[str, Any]]:
@@ -1435,8 +1556,10 @@ def build_kiro_payload(
     # Process tools with long descriptions
     processed_tools, tool_documentation = process_tools_with_long_descriptions(tools)
     
-    # Validate tool names against Kiro API 64-character limit
-    validate_tool_names(processed_tools)
+    # Truncate long tool names (MCP plugins can exceed 64-char limit)
+    # Clear previous mapping and apply truncation
+    clear_tool_name_mapping()
+    processed_tools = truncate_tool_names(processed_tools)
     
     # Add tool documentation to system prompt if present
     full_system_prompt = system_prompt

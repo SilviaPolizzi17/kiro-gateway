@@ -119,6 +119,21 @@ async def health():
         "version": APP_VERSION
     }
 
+
+@router.api_route("/v1", methods=["GET", "HEAD"])
+async def v1_root():
+    """
+    Base URL probe endpoint for Claude CLI compatibility.
+    
+    Claude CLI sends HEAD /v1 to detect if the base URL is correct.
+    If this returns 200, it won't double-prefix /v1/v1/messages.
+    
+    Returns:
+        Status confirmation
+    """
+    return {"status": "ok"}
+
+
 @router.get("/v1/models", response_model=ModelList, dependencies=[Depends(verify_api_key)])
 async def get_models(request: Request):
     """
